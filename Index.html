@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BME Assistant Bot — Audit Web App</title>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --card: #131a22;
+      --line: #233040;
+      --text: #e6edf3;
+      --muted: #9fb0c2;
+      --ok: #2ea043;
+      --warn: #d29922;
+      --bad: #f85149;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; }
+    .wrap { max-width: 920px; margin: 0 auto; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+    h1 { margin: 0; font-size: 1.25rem; }
+    .sub { color: var(--muted); font-size: 0.85rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+    input, select, button {
+      background: var(--card); color: var(--text); border: 1px solid var(--line);
+      padding: 8px 12px; border-radius: 8px; font-size: 0.9rem;
+    }
+    button { cursor: pointer; border-color: var(--accent); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+    .kpi .v { font-size: 1.4rem; font-weight: 700; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 10px; overflow: hidden; }
+    th, td { padding: 10px; border-bottom: 1px solid var(--line); text-align: left; font-size: 0.88rem; }
+    th { color: var(--muted); font-weight: 600; }
+    .badge { padding: 3px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; display: inline-block; }
+    .ok { background: rgba(46,160,67,.18); color: #7ee787; }
+    .warn { background: rgba(210,153,34,.18); color: #e3b341; }
+    .bad { background: rgba(248,81,73,.18); color: #ff7b72; }
+    .note { margin-top: 12px; color: var(--muted); font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>BME Assistant Bot — Audit Console</h1>
+        <div class="sub">Weighted Risk Queue &amp; Calibration Tolerance Gate (Decision-Support View)</div>
+      </div>
+      <span class="badge warn" id="modeBadge">Demo Seed Active</span>
+    </header>
+
+    <div class="grid">
+      <div class="kpi"><div class="sub">Tracked Assets</div><div class="v" id="kAssets">0</div></div>
+      <div class="kpi"><div class="sub">OOT / High Risk</div><div class="v" id="kHigh">0</div></div>
+      <div class="kpi"><div class="sub">Avg Risk Score</div><div class="v" id="kAvg">0</div></div>
+    </div>
+
+    <div class="controls">
+      <input id="search" placeholder="Search Name / Model / Serial..." />
+      <select id="filterStatus">
+        <option value="ALL">All Status</option>
+        <option value="OOT">OOT / Fail</option>
+        <option value="WARN">Near Limit / PM Audit</option>
+        <option value="OK">Pass / Normal</option>
+      </select>
+      <label class="sub" style="display:flex;align-items:center;gap:6px;">
+        Load JSON:
+        <input type="file" id="jsonFile" accept=".json" />
+      </label>
+      <button id="resetBtn" type="button">Reset Demo</button>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Asset (Serial)</th>
+          <th>Dept</th>
+          <th>Risk</th>
+          <th>Cal Drift (RMS / Tol)</th>
+          <th>Next Due</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+
+    <div class="note">
+      Note: Educational/engineering audit prototype. Export JSON from your SQLite bot to refresh this view.
+    </div>
+  </div>
+
+  <script>
+    const DEMO_DATA = [
+      { asset_id: "MON-ICU-02", name: "Multiparameter Monitor", model: "PM-9000", serial: "SN-8821", dept: "ICU", risk: 86.4, rms_err: 5.9, tol: 5.0, cal_status: "OOT", next_due: "45d (tightened)", action: "AUDIT_PM_ROOT_CAUSE" },
+      { asset_id: "RO-DIAL-01", name: "Hemodialysis RO Unit", model: "RO-400", serial: "SN-3310", dept: "DIALYSIS", risk: 64.2, rms_err: 2.3, tol: 3.0, cal_status: "WARN", next_due: "48d", action: "SCHEDULE_PRIORITY_PM" },
+      { asset_id: "ECG-04", name: "12-Lead ECG", model: "ECG-12X", serial: "SN-1049", dept: "ER", risk: 24.5, rms_err: 1.4, tol: 5.0, cal_status: "OK", next_due: "207d", action: "NORMAL_MONITORING" }
+    ];
+
+    let data = [...DEMO_DATA];
+    const rowsEl = document.getElementById("rows");
+    const searchEl = document.getElementById("search");
+    const filterEl = document.getElementById("filterStatus");
+
+    function badgeClass(s) {
+      if (s === "OOT") return "bad";
+      if (s === "WARN") return "warn";
+      return "ok";
+    }
+
+    function render() {
+      const q = searchEl.value.trim().toLowerCase();
+      const f = filterEl.value;
+      const filtered = data
+        .filter(d => {
+          const hay = `${d.asset_id} ${d.name} ${d.model} ${d.serial} ${d.dept}`.toLowerCase();
+          const matchQ = !q || hay.includes(q);
+          const matchF = f === "ALL" || d.cal_status === f;
+          return matchQ && matchF;
+        })
+        .sort((a, b) => b.risk - a.risk);
+
+      rowsEl.innerHTML = filtered.map(d => `
+        <tr>
+          <td><strong>${d.name}</strong><br><span class="sub">${d.model} · ${d.serial}</span></td>
+          <td>${d.dept}</td>
+          <td><strong>${Number(d.risk).toFixed(1)}</strong>/100</td>
+          <td>${d.rms_err}% / ±${d.tol}%</td>
+          <td>${d.next_due}</td>
+          <td><span class="badge ${badgeClass(d.cal_status)}">${d.action}</span></td>
+        </tr>
+      `).join("");
+
+      document.getElementById("kAssets").textContent = data.length;
+      document.getElementById("kHigh").textContent = data.filter(d => d.cal_status === "OOT" || d.risk >= 75).length;
+      const avg = data.length ? (data.reduce((s, d) => s + Number(d.risk || 0), 0) / data.length).toFixed(1) : "0.0";
+      document.getElementById("kAvg").textContent = avg;
+    }
+
+    document.getElementById("jsonFile").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const parsed = JSON.parse(await file.text());
+      if (Array.isArray(parsed)) {
+        data = parsed;
+        const badge = document.getElementById("modeBadge");
+        badge.textContent = "Live Export Loaded";
+        badge.className = "badge ok";
+        render();
+      }
+    });
+
+    document.getElementById("resetBtn").addEventListener("click", () => {
+      data = [...DEMO_DATA];
+      const badge = document.getElementById("modeBadge");
+      badge.textContent = "Demo Seed Active";
+      badge.className = "badge warn";
+      render();
+    });
+
+    searchEl.addEventListener("input", render);
+    filterEl.addEventListener("change", render);
+    render();
+  </script>
+</body>
+</html>
